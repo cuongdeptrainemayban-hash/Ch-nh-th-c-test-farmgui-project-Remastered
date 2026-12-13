@@ -1,0 +1,1809 @@
+-- FarmGui | By sigmacaubeskibidi
+-- Loại: LocalScript
+-- Đặt ở: StarterPlayer > StarterPlayerScripts
+-- Script chia 4 phần: dán PHẦN 1, rồi 2, 3, 4 nối tiếp nhau trong CÙNG 1 file
+-- PHẦN 1/4: cấu hình + dựng giao diện + kéo thả + quản lý chế độ
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
+local TeleportService = game:GetService("TeleportService")
+local GuiService = game:GetService("GuiService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+------------------------------------------------------------------
+-- CẤU HÌNH
+------------------------------------------------------------------
+local MONKEY = {
+	label = "Monkey",          -- tên hiện trên nút "farm ..." (cũng là tên NV sẽ nhận)
+	keywords = { "monkey" },
+	exclude = {},
+	exact = false,
+	distance = 1.5,            -- khoảng cách ngang tới quái (tối thiểu 1)
+	safeHover = true,          -- đứng lơ lửng TRÊN đầu quái để quái không đánh trúng
+	height = 7.5,              -- độ cao trên đầu quái (7-8 vừa đánh tới vừa né đòn; tăng lên 9-10 nếu vẫn bị đánh)
+	freezeMob = true,          -- đặt WalkSpeed & Jump của quái = 0 (hiệu quả khi máy bạn giữ quyền vật lý của quái)
+	clickDelay = 0.1,
+	aimCamera = true,
+}
+
+local SKILL = {
+	autoEquip = true,          -- tự cầm tool theo ô đã nhập
+	slot = 1,                  -- ô chiêu mặc định (1-9, 0 = ô 10)
+	useSkills = true,          -- tự dùng chiêu khi đang farm (có nút bật/tắt trên panel)
+	keys = { "Z", "X", "C", "V" }, -- bỏ phím nào không muốn dùng, vd { "Z", "X" }
+	useWords = { "sử dụng", "use" }, -- tên nút kích hoạt chiêu (nếu game có nút Sử dụng kế bên các nút chiêu)
+	cooldown = 1.5,            -- mỗi phím thử bấm lại sau bấy nhiêu giây (chỉnh theo hồi chiêu của game)
+	gap = 0.25,                -- nghỉ giữa 2 phím liên tiếp
+	holdTime = 0.08,           -- giữ phím bao lâu
+	aimMouse = true,           -- đưa con trỏ về phía quái trước khi bấm (cho chiêu ngắm theo chuột)
+	isReady = nil,             -- tự quyết: function(tenPhim) return true/false end
+}
+
+local CHEST = {
+	keywords = { "chest" },
+	exclude = {},
+	exact = false,
+	offset = 3,
+	timeout = 3,
+	settle = 0.3,
+	blindRetry = 120,
+	hopGrace = 4,
+	requireVisible = true,
+	hiddenTransparency = 0.95,
+	checkPrompt = true,
+	isAvailable = nil, -- vd: function(part) return part.Transparency < 0.5 end
+}
+
+local QUEST = {
+	name = nil,            -- tên NV hiện trong bảng NV nếu KHÁC tên quái, vd "Monkey Hunter". nil = tự lấy từ tên quái
+	npcDistance = 4,       -- đứng cách NPC bao nhiêu stud khi nhận NV
+	dialogWait = 4,        -- mỗi lần thử, chờ bảng NV hiện tối đa bấy nhiêu giây
+	tries = 3,             -- số lần thử nói chuyện với NPC
+	interval = 60,         -- nếu không nhận biết được NV đã xong: nhận lại sau mỗi bấy nhiêu giây
+	detectByText = true,   -- thấy chữ tên quái (không phải nút) ở GUI game = đang có NV; mất chữ = xong NV
+	isActive = nil,        -- tự quyết: function(tenNV) return true/false end  (true = đang có NV)
+	debug = true,          -- khi không nhận được NV: in chữ/nút đang hiện ra Output (gõ /console để xem)
+	confirmWords = { "accept", "nhận", "nhận nhiệm vụ", "chấp nhận", "xác nhận", "đồng ý", "confirm", "start", "yes", "ok", "take", "bắt đầu" },
+}
+
+local DEFAULT_TARGET = {
+	keywords = table.clone(MONKEY.keywords),
+	exact = MONKEY.exact,
+	label = MONKEY.label,
+}
+local TAPS_TO_CLOSE = 5
+
+local RED = Color3.fromRGB(255, 0, 0)
+local BLACK = Color3.fromRGB(0, 0, 0)
+local WHITE = Color3.fromRGB(255, 255, 255)
+local GREEN = Color3.fromRGB(140, 255, 140)
+local YELLOW = Color3.fromRGB(255, 230, 120)
+
+local old = playerGui:FindFirstChild("FarmGui")
+if old then old:Destroy() end
+
+local conns = {}
+
+local function new(class, props, parent)
+	local obj = Instance.new(class)
+	for k, v in pairs(props) do
+		obj[k] = v
+	end
+	obj.Parent = parent
+	return obj
+end
+
+------------------------------------------------------------------
+-- GUI
+------------------------------------------------------------------
+local gui = new("ScreenGui", {
+	Name = "FarmGui",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	DisplayOrder = 100,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, playerGui)
+
+local circle = new("TextButton", {
+	Name = "Circle",
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0, 70, 0.5, 0),
+	Size = UDim2.fromOffset(84, 84),
+	BackgroundColor3 = RED,
+	BorderSizePixel = 0,
+	Text = "",
+	AutoButtonColor = false,
+	ZIndex = 2,
+}, gui)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, circle)
+new("UIStroke", { Color = BLACK, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, circle)
+
+local ring = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(68, 68),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 2,
+}, circle)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
+new("UIStroke", { Color = BLACK, Thickness = 4.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, ring)
+
+local arcClip = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(36, 36),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 2,
+}, circle)
+
+local arcCircle = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(30, 30),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 2,
+}, arcClip)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, arcCircle)
+new("UIStroke", { Color = BLACK, Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, arcCircle)
+
+new("Frame", {
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, 0, 0.5, 0),
+	Size = UDim2.new(0.5, 0, 1, 2),
+	BackgroundColor3 = RED,
+	BorderSizePixel = 0,
+	ZIndex = 3,
+}, arcClip)
+
+local panel = new("Frame", {
+	Name = "Panel",
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(340, 204),
+	BackgroundColor3 = BLACK,
+	BorderSizePixel = 0,
+	Active = true,
+	Visible = false,
+	ZIndex = 1,
+}, gui)
+new("UICorner", { CornerRadius = UDim.new(0, 4) }, panel)
+
+local inner = new("Frame", {
+	Position = UDim2.fromOffset(8, 14),
+	Size = UDim2.new(1, -17, 1, -21),
+	BackgroundColor3 = RED,
+	BorderSizePixel = 0,
+	Active = true,
+	ZIndex = 1,
+}, panel)
+new("UICorner", { CornerRadius = UDim.new(0, 3) }, inner)
+
+local function makeButton(text, y)
+	local b = new("TextButton", {
+		Position = UDim2.fromOffset(9, y),
+		Size = UDim2.fromOffset(96, 30),
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		Text = text,
+		TextColor3 = BLACK,
+		TextSize = 16,
+		Font = Enum.Font.Roboto,
+		AutoButtonColor = false,
+		ZIndex = 2,
+	}, inner)
+	b.TextScaled = true
+	new("UITextSizeConstraint", { MaxTextSize = 16, MinTextSize = 8 }, b)
+	new("UICorner", { CornerRadius = UDim.new(0, 3) }, b)
+	return b
+end
+
+local chestBtn = makeButton("farm chest", 7)
+local monkeyBtn = makeButton("farm " .. MONKEY.label, 45)
+
+-- nút bật/tắt tự dùng chiêu + ô nhập số ô chiêu
+local skillBtn = makeButton(SKILL.useSkills and "skill: bật" or "skill: tắt", 45)
+skillBtn.Position = UDim2.fromOffset(113, 45)
+skillBtn.BackgroundColor3 = SKILL.useSkills and GREEN or WHITE
+
+local slotBox = new("TextBox", {
+	Position = UDim2.fromOffset(217, 45),
+	Size = UDim2.fromOffset(96, 30),
+	BackgroundColor3 = WHITE,
+	BorderSizePixel = 0,
+	Text = tostring(SKILL.slot),
+	PlaceholderText = "ô chiêu (1-9)",
+	PlaceholderColor3 = Color3.fromRGB(120, 120, 120),
+	TextColor3 = BLACK,
+	TextSize = 15,
+	Font = Enum.Font.Roboto,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	ClearTextOnFocus = false,
+	ClipsDescendants = true,
+	ZIndex = 2,
+}, inner)
+new("UICorner", { CornerRadius = UDim.new(0, 3) }, slotBox)
+new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, slotBox)
+
+local targetBox = new("TextBox", {
+	Position = UDim2.fromOffset(9, 83),
+	Size = UDim2.fromOffset(150, 28),
+	BackgroundColor3 = WHITE,
+	BorderSizePixel = 0,
+	Text = "",
+	PlaceholderText = "đổi tên quái...",
+	PlaceholderColor3 = Color3.fromRGB(120, 120, 120),
+	TextColor3 = BLACK,
+	TextSize = 15,
+	Font = Enum.Font.Roboto,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ClearTextOnFocus = false,
+	ClipsDescendants = true,
+	ZIndex = 2,
+}, inner)
+new("UICorner", { CornerRadius = UDim.new(0, 3) }, targetBox)
+new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, targetBox)
+
+local questBtn = makeButton("nhận NV", 119)
+
+local questInfo = new("TextLabel", {
+	Position = UDim2.fromOffset(113, 117),
+	Size = UDim2.new(1, -120, 0, 34),
+	BackgroundTransparency = 1,
+	Text = "",
+	TextColor3 = BLACK,
+	TextStrokeColor3 = WHITE,
+	TextStrokeTransparency = 0.5,
+	TextSize = 13,
+	TextWrapped = true,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Center,
+	Font = Enum.Font.Roboto,
+	ZIndex = 2,
+}, inner)
+
+local chestInfo = new("TextLabel", {
+	Position = UDim2.fromOffset(113, 7),
+	Size = UDim2.new(1, -120, 0, 30),
+	BackgroundTransparency = 1,
+	Text = "",
+	TextColor3 = BLACK,
+	TextStrokeColor3 = WHITE,
+	TextStrokeTransparency = 0.5,
+	TextSize = 16,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Font = Enum.Font.Roboto,
+	Visible = false,
+	ZIndex = 2,
+}, inner)
+
+new("TextLabel", {
+	AnchorPoint = Vector2.new(1, 1),
+	Position = UDim2.new(1, -6, 1, -3),
+	Size = UDim2.fromOffset(180, 18),
+	BackgroundTransparency = 1,
+	Text = "By sigmacaubeskibidi",
+	TextColor3 = BLACK,
+	TextStrokeColor3 = WHITE,
+	TextStrokeTransparency = 0.5,
+	TextSize = 14,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	Font = Enum.Font.Roboto,
+	ZIndex = 2,
+}, inner)
+
+local closeBtn = new("TextButton", {
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, 1, 0, -14),
+	Size = UDim2.fromOffset(60, 41),
+	BackgroundColor3 = Color3.fromRGB(85, 85, 85),
+	BorderSizePixel = 0,
+	Text = "",
+	AutoButtonColor = false,
+	ZIndex = 3,
+}, panel)
+new("UICorner", { CornerRadius = UDim.new(0, 3) }, closeBtn)
+for _, rot in ipairs({ 35, -35 }) do
+	new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(36, 2),
+		Rotation = rot,
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		ZIndex = 4,
+	}, closeBtn)
+end
+
+local pickHint = new("TextLabel", {
+	Name = "PickHint",
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, 0, 0, 60),
+	Size = UDim2.fromOffset(330, 46),
+	BackgroundColor3 = BLACK,
+	BackgroundTransparency = 0.25,
+	BorderSizePixel = 0,
+	Text = "Bấm vào NPC nhận NV\n(bấm vòng tròn đỏ để hủy)",
+	TextColor3 = WHITE,
+	TextSize = 16,
+	TextWrapped = true,
+	Font = Enum.Font.Roboto,
+	Visible = false,
+	ZIndex = 5,
+}, gui)
+new("UICorner", { CornerRadius = UDim.new(0, 6) }, pickHint)
+
+------------------------------------------------------------------
+-- Kéo thả + quản lý chế độ
+------------------------------------------------------------------
+local function makeDraggable(target, handle, onTap)
+	local dragging, dragInput, startPos, startUI, moved = false
+
+	handle.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		if dragging then return end
+		dragging = true
+		moved = false
+		dragInput = input
+		startPos = input.Position
+		startUI = target.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End and dragging and dragInput == input then
+				dragging = false
+				if not moved and onTap then onTap() end
+			end
+		end)
+	end)
+
+	table.insert(conns, UserInputService.InputChanged:Connect(function(input)
+		if not dragging then return end
+		if input ~= dragInput and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+		local delta = input.Position - startPos
+		if delta.Magnitude > 6 then moved = true end
+		if moved then
+			target.Position = UDim2.new(
+				startUI.X.Scale, startUI.X.Offset + delta.X,
+				startUI.Y.Scale, startUI.Y.Offset + delta.Y
+			)
+		end
+	end))
+end
+
+local mode = nil
+local runId = 0
+local cleanups = {}
+
+local function onStop(fn)
+	table.insert(cleanups, fn)
+end
+
+local function stopMode()
+	for _, fn in ipairs(cleanups) do
+		pcall(fn)
+	end
+	table.clear(cleanups)
+end
+
+local function keepConn(conn)
+	onStop(function() conn:Disconnect() end)
+end
+
+local function getRoot()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart"), char
+end
+
+-- HẾT PHẦN 1/4 -> dán tiếp PHẦN 2/4 ngay bên dưới
+-- PHẦN 2/4: dán ngay dưới PHẦN 1
+-- Hàm tiện ích + trạng thái nhận NV + tìm nút xác nhận & nút Sử dụng skill
+
+local function matches(name, cfg)
+	local lower = string.lower(name)
+	for _, ex in ipairs(cfg.exclude) do
+		if string.find(lower, string.lower(ex), 1, true) then return false end
+	end
+	for _, kw in ipairs(cfg.keywords) do
+		if cfg.exact then
+			if name == kw then return true end
+		elseif string.find(lower, string.lower(kw), 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function track(class, cfg, onRemoved)
+	local set = {}
+	local function consider(v)
+		if v:IsA(class) and matches(v.Name, cfg) then set[v] = true end
+	end
+	for _, v in ipairs(workspace:GetDescendants()) do
+		consider(v)
+	end
+	keepConn(workspace.DescendantAdded:Connect(consider))
+	keepConn(workspace.DescendantRemoving:Connect(function(v)
+		if set[v] then
+			set[v] = nil
+			if onRemoved then onRemoved(v) end
+		end
+	end))
+	return set
+end
+
+local function startNoclip(keepTouch)
+	local savedTouch = {}
+	local conn = RunService.Stepped:Connect(function()
+		local char = player.Character
+		if not char then return end
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+				if not keepTouch and not part:FindFirstAncestorOfClass("Tool") then
+					if savedTouch[part] == nil then savedTouch[part] = part.CanTouch end
+					part.CanTouch = false
+				end
+			end
+		end
+	end)
+	onStop(function()
+		conn:Disconnect()
+		for part, was in pairs(savedTouch) do
+			if part.Parent then part.CanTouch = was end
+		end
+	end)
+end
+
+local function click(pos)
+	local char = player.Character
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	if tool then
+		pcall(function() tool:Activate() end)
+	end
+	local p = pos or Vector2.new(0, 0)
+	local ok = pcall(function()
+		local vim = game:GetService("VirtualInputManager")
+		vim:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
+		task.wait(0.02)
+		vim:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
+	end)
+	if not ok then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton1(p)
+		end)
+	end
+end
+
+local function isAlive(model)
+	if not model or not model.Parent then return false end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then return hum.Health > 0 end
+	return true
+end
+
+local function targetPart(model)
+	return model:FindFirstChild("HumanoidRootPart")
+		or model.PrimaryPart
+		or model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+------------------------------------------------------------------
+-- Nhận nhiệm vụ: trạng thái
+------------------------------------------------------------------
+local mouse = player:GetMouse()
+local questNpc = nil
+local questNpcName = nil
+local questNpcPos = nil
+local questPicking = false
+local questBusy = false
+local questNeed = false
+local questStatus = ""
+local cachedTracker = nil
+
+local function refreshQuestUI()
+	pickHint.Visible = questPicking
+	if questNpc then
+		questBtn.BackgroundColor3 = GREEN
+		questBtn.Text = "tắt NV"
+		questInfo.Text = questNpc.Name .. (questStatus ~= "" and (": " .. questStatus) or "")
+	elseif questPicking then
+		questBtn.BackgroundColor3 = YELLOW
+		questBtn.Text = "hủy chọn"
+		questInfo.Text = questStatus ~= "" and questStatus or "Bấm vào NPC nhận NV"
+	else
+		questBtn.BackgroundColor3 = WHITE
+		questBtn.Text = "nhận NV"
+		questInfo.Text = questStatus
+	end
+end
+
+local function setStatus(s)
+	questStatus = s
+	refreshQuestUI()
+end
+
+local function stopPicking(showPanel)
+	questPicking = false
+	if showPanel then panel.Visible = true end
+	refreshQuestUI()
+end
+
+------------------------------------------------------------------
+-- Tìm GUI, bấm nút
+------------------------------------------------------------------
+local function normalize(s)
+	s = string.gsub(s, "<[^>]+>", "")
+	return string.lower((string.gsub(s, "^%s*(.-)%s*$", "%1")))
+end
+
+local function questName()
+	if QUEST.name and QUEST.name ~= "" then return QUEST.name end
+	local n = MONKEY.label
+	n = string.gsub(n, "%s*%[.-%]", "")
+	n = string.gsub(n, "%s*%(.-%)", "")
+	n = string.gsub(n, "[%s_%-%d]+$", "")
+	if n == "" then n = MONKEY.label end
+	return n
+end
+
+local function questScore(text, name)
+	local t, n = normalize(text), normalize(name)
+	if t == "" or n == "" then return 0 end
+	if t == n then return 3 end
+	if string.find(t, n, 1, true) then return 2 end
+	if #t >= 3 and string.find(n, t, 1, true) then return 1 end
+	return 0
+end
+
+local function guiVisible(obj)
+	if obj.AbsoluteSize.X <= 0 or obj.AbsoluteSize.Y <= 0 then return false end
+	local cur = obj
+	while cur and cur ~= playerGui do
+		if cur:IsA("GuiObject") and not cur.Visible then return false end
+		if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+		cur = cur.Parent
+	end
+	return cur == playerGui
+end
+
+local function isClickable(v)
+	return v:IsA("GuiButton") or v:FindFirstAncestorWhichIsA("GuiButton") ~= nil
+end
+
+local function scanRoots(root)
+	if root ~= playerGui then return { root } end
+	local list = {}
+	for _, sg in ipairs(playerGui:GetChildren()) do
+		if sg ~= gui and (not sg:IsA("ScreenGui") or sg.Enabled) then
+			table.insert(list, sg)
+		end
+	end
+	return list
+end
+
+local function listQuestGui(name, minScore)
+	local list = {}
+	for _, r in ipairs(scanRoots(playerGui)) do
+		for _, v in ipairs(r:GetDescendants()) do
+			if v:IsA("TextButton") or v:IsA("TextLabel") or v:IsA("ImageButton") then
+				local text = (v:IsA("TextButton") or v:IsA("TextLabel")) and v.Text or ""
+				local sc = questScore(text, name)
+				if v:IsA("GuiButton") then
+					sc = math.max(sc, questScore(v.Name, name))
+				end
+				if sc >= minScore and guiVisible(v) then
+					table.insert(list, {
+						obj = v,
+						score = sc,
+						click = isClickable(v),
+						len = #text + #v.Name,
+					})
+				end
+			end
+		end
+	end
+	return list
+end
+
+local function betterEntry(a, b)
+	if a.click ~= b.click then return a.click end
+	if a.score ~= b.score then return a.score > b.score end
+	return a.len < b.len
+end
+
+local function trackerVisible(name)
+	if cachedTracker and cachedTracker.Parent and guiVisible(cachedTracker) then
+		local t = (cachedTracker:IsA("TextButton") or cachedTracker:IsA("TextLabel")) and cachedTracker.Text or cachedTracker.Name
+		if questScore(t, name) >= 2 then
+			return true
+		end
+	end
+	cachedTracker = nil
+	for _, e in ipairs(listQuestGui(name, 2)) do
+		if not e.click then
+			cachedTracker = e.obj
+			return true
+		end
+	end
+	return false
+end
+
+-- bắt buộc phải bấm được (isClickable) để không nhầm với TextLabel tiêu đề
+local function findConfirm(root)
+	local best, bestRank
+	for _, r in ipairs(scanRoots(root)) do
+		for _, v in ipairs(r:GetDescendants()) do
+			if (v:IsA("TextButton") or v:IsA("TextLabel") or v:IsA("ImageButton")) and isClickable(v) then
+				local raw = (v:IsA("TextButton") or v:IsA("TextLabel")) and v.Text or v.Name
+				local t = normalize(raw)
+				if t ~= "" and #t <= 40 then
+					for i, w in ipairs(QUEST.confirmWords) do
+						local nw = normalize(w)
+						local rank
+						if t == nw then
+							rank = i
+						elseif #nw >= 3 and #t <= 30 and string.find(t, nw, 1, true) then
+							rank = 100 + i
+						end
+						if rank and (not bestRank or rank < bestRank) and guiVisible(v) then
+							best, bestRank = v, rank
+						end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- tìm nút "Sử dụng" / "Use" kế bên các nút chiêu (có cache)
+local cachedUseBtn = nil
+local function findUseSkillButton()
+	if cachedUseBtn and cachedUseBtn.Parent and guiVisible(cachedUseBtn) and isClickable(cachedUseBtn) then
+		return cachedUseBtn
+	end
+	cachedUseBtn = nil
+	for _, r in ipairs(scanRoots(playerGui)) do
+		for _, v in ipairs(r:GetDescendants()) do
+			if (v:IsA("TextButton") or v:IsA("TextLabel")) and isClickable(v) then
+				local t = normalize(v.Text)
+				if t ~= "" and #t <= 20 then
+					for _, w in ipairs(SKILL.useWords) do
+						if t == normalize(w) and guiVisible(v) then
+							cachedUseBtn = v
+							return v
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function guiCenter(obj)
+	local c = obj.AbsolutePosition + obj.AbsoluteSize / 2
+	local sg = obj:FindFirstAncestorOfClass("ScreenGui")
+	if sg and not sg.IgnoreGuiInset then
+		c = c + GuiService:GetGuiInset()
+	end
+	return c
+end
+
+local function clickAt(pos)
+	local ok = pcall(function()
+		local vim = game:GetService("VirtualInputManager")
+		vim:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+		task.wait(0.03)
+		vim:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+	end)
+	if not ok then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton1(pos)
+		end)
+	end
+end
+
+local function scrollIntoView(obj)
+	local sf = obj:FindFirstAncestorWhichIsA("ScrollingFrame")
+	while sf do
+		local d = obj.AbsolutePosition - sf.AbsolutePosition
+		local cp = sf.CanvasPosition
+		sf.CanvasPosition = Vector2.new(cp.X, math.max(cp.Y + d.Y - sf.AbsoluteSize.Y / 2 + obj.AbsoluteSize.Y / 2, 0))
+		sf = sf:FindFirstAncestorWhichIsA("ScrollingFrame")
+	end
+end
+
+local function fireButton(btn)
+	local fired = 0
+	local names = { "MouseButton1Down", "MouseButton1Up", "MouseButton1Click", "Activated" }
+	if typeof(getconnections) == "function" then
+		for _, n in ipairs(names) do
+			local ok, list = pcall(getconnections, btn[n])
+			if ok and type(list) == "table" then
+				for _, c in ipairs(list) do
+					if pcall(function() c:Fire() end) then fired += 1 end
+				end
+			end
+		end
+	elseif typeof(firesignal) == "function" then
+		for _, n in ipairs(names) do
+			if pcall(firesignal, btn[n]) then fired += 1 end
+		end
+	end
+	return fired > 0
+end
+
+local function pressGui(obj)
+	scrollIntoView(obj)
+	task.wait(0.03)
+	local btn = obj
+	while btn and not btn:IsA("GuiButton") do
+		btn = btn.Parent
+	end
+	if btn and fireButton(btn) then return end
+	clickAt(guiCenter(obj))
+end
+
+local function dumpGui(root, why)
+	print("[FarmGui] " .. why .. " - chữ/nút đang hiện:")
+	local n = 0
+	for _, r in ipairs(scanRoots(root)) do
+		for _, v in ipairs(r:GetDescendants()) do
+			if (v:IsA("TextButton") or v:IsA("TextLabel")) and v.Text ~= "" and guiVisible(v) then
+				n += 1
+				if n > 60 then
+					print("  ... còn nữa")
+					return
+				end
+				print(string.format("  %s | %s | '%s'", v.ClassName, v:GetFullName(), v.Text))
+			end
+		end
+	end
+end
+
+------------------------------------------------------------------
+-- Nhận nhiệm vụ: tìm NPC
+------------------------------------------------------------------
+local function npcPart(npc)
+	if npc:IsA("BasePart") then return npc end
+	return targetPart(npc)
+end
+
+local function resolveNpc(part)
+	local nearest = part:FindFirstAncestorOfClass("Model")
+	local cur = nearest
+	while cur do
+		if cur:FindFirstChildOfClass("Humanoid") then return cur end
+		cur = cur:FindFirstAncestorOfClass("Model")
+	end
+	return nearest or part
+end
+
+local function questActive()
+	local name = questName()
+	if QUEST.isActive then
+		local ok, res = pcall(QUEST.isActive, name)
+		if ok then return res == true end
+	end
+	if not QUEST.detectByText then return nil end
+	return trackerVisible(name)
+end
+
+local function refindNpc()
+	if questNpc and questNpc.Parent then return questNpc end
+	if not questNpcPos then return nil end
+	local root = getRoot()
+	if root then
+		root.CFrame = CFrame.new(questNpcPos + Vector3.new(0, 3, 4))
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
+	for _ = 1, 5 do
+		local parts = workspace:GetPartBoundsInRadius(questNpcPos, 35)
+		local checked = {}
+		for _, part in ipairs(parts) do
+			local cand = resolveNpc(part)
+			if cand and not checked[cand] then
+				checked[cand] = true
+				if cand.Name == questNpcName then
+					questNpc = cand
+					return cand
+				end
+			end
+		end
+		task.wait(0.4)
+	end
+	return nil
+end
+
+local interactCache = setmetatable({}, { __mode = "k" })
+
+local function findInteract(npc, npos)
+	local c = interactCache[npc]
+	if c then
+		if (c.prompt and c.prompt.Parent) or (c.detector and c.detector.Parent) then
+			return c.prompt, c.detector
+		end
+		if c.none and os.clock() - c.t < 60 then
+			return nil, nil
+		end
+	end
+
+	local prompt = npc:FindFirstChildWhichIsA("ProximityPrompt", true)
+	local detector = npc:FindFirstChildWhichIsA("ClickDetector", true)
+	if not prompt and not detector then
+		local bestD = 15
+		for _, part in ipairs(workspace:GetPartBoundsInRadius(npos, 15)) do
+			local p = part:FindFirstChildWhichIsA("ProximityPrompt", true)
+			local d = part:FindFirstChildWhichIsA("ClickDetector", true)
+			local dist = (part.Position - npos).Magnitude
+			if dist < bestD then
+				if p then
+					bestD, prompt, detector = dist, p, nil
+				elseif d then
+					bestD, prompt, detector = dist, nil, d
+				end
+			end
+		end
+	end
+
+	if prompt or detector then
+		interactCache[npc] = { prompt = prompt, detector = detector }
+	else
+		interactCache[npc] = { none = true, t = os.clock() }
+	end
+	return prompt, detector
+end
+
+-- HẾT PHẦN 2/4 -> dán tiếp PHẦN 3/4 ngay bên dưới
+-- PHẦN 3/4: dán ngay dưới PHẦN 2
+-- Nhận NV (bấm cả nút Nhận) + dùng skill (kèm nút Sử dụng) + farm quái không dính damage
+
+------------------------------------------------------------------
+-- Nhận NV
+------------------------------------------------------------------
+local function doAccept(id)
+	local name = questName()
+	local npc = refindNpc()
+	if not npc then
+		setStatus("NPC không còn trong map")
+		return false
+	end
+	local p = npcPart(npc)
+	local root = getRoot()
+	if not p or not root then return false end
+
+	setStatus("đang nhận NV " .. name)
+
+	local prompt, detector = findInteract(npc, p.Position)
+	local needCamClick = (not prompt and not detector)
+
+	local function stand(force)
+		local r = getRoot()
+		if not r or not p.Parent then return end
+		local npos = p.Position
+		local away = Vector3.new(r.Position.X - npos.X, 0, r.Position.Z - npos.Z)
+		if away.Magnitude < 0.1 then away = Vector3.new(0, 0, 1) end
+		local dir = away.Unit
+		local pos = npos + dir * QUEST.npcDistance
+		if force or (r.Position - pos).Magnitude > 2.5 then
+			r.CFrame = CFrame.lookAt(pos, Vector3.new(npos.X, pos.Y, npos.Z))
+			r.AssemblyLinearVelocity = Vector3.zero
+			r.AssemblyAngularVelocity = Vector3.zero
+		end
+		if needCamClick then
+			local cam = workspace.CurrentCamera
+			if cam then
+				cam.CameraType = Enum.CameraType.Scriptable
+				local right = dir:Cross(Vector3.yAxis)
+				cam.CFrame = CFrame.lookAt(npos + dir * 5 + right * 3 + Vector3.new(0, 3, 0), npos)
+			end
+		end
+	end
+
+	local function talk(attempt)
+		if prompt and prompt.Enabled then
+			if typeof(fireproximityprompt) == "function" and attempt % 2 == 1 then
+				if pcall(fireproximityprompt, prompt) then return end
+			end
+			pcall(function()
+				prompt:InputHoldBegin()
+				task.wait(math.max(prompt.HoldDuration, 0) + 0.05)
+				prompt:InputHoldEnd()
+			end)
+			return
+		end
+		if detector and typeof(fireclickdetector) == "function" then
+			if pcall(fireclickdetector, detector) then return end
+		end
+		local cam = workspace.CurrentCamera
+		if cam then
+			local vp, onScreen = cam:WorldToScreenPoint(p.Position)
+			if onScreen then clickAt(Vector2.new(vp.X, vp.Y)) end
+		end
+	end
+
+	local baseline = {}
+	for _, e in ipairs(listQuestGui(name, 1)) do
+		baseline[e.obj] = true
+	end
+
+	local entry
+	for attempt = 1, QUEST.tries do
+		if runId ~= id then return false end
+		stand(attempt == 1)
+		task.wait(0.15)
+		talk(attempt)
+
+		local t0 = os.clock()
+		while runId == id and os.clock() - t0 < QUEST.dialogWait do
+			stand(false)
+			local best
+			for _, e in ipairs(listQuestGui(name, 1)) do
+				if not baseline[e.obj] and (not best or betterEntry(e, best)) then
+					best = e
+				end
+			end
+			if best then
+				entry = best.obj
+				break
+			end
+			task.wait(0.35)
+		end
+		if entry then break end
+	end
+	if runId ~= id then return false end
+
+	if not entry then
+		local best
+		for _, e in ipairs(listQuestGui(name, 1)) do
+			if e.click and (not best or betterEntry(e, best)) then best = e end
+		end
+		if best then entry = best.obj end
+	end
+
+	if not entry then
+		if questActive() == true then
+			setStatus("đã có NV " .. name)
+			return true
+		end
+		if QUEST.debug then dumpGui(playerGui, "không thấy NV '" .. name .. "'") end
+		setStatus("không thấy NV '" .. name .. "' (xem Output)")
+		return false
+	end
+
+	pressGui(entry)
+
+	local dialog = entry:FindFirstAncestorOfClass("ScreenGui") or playerGui
+	local confirm
+	local retriedClick = false
+	local t1 = os.clock()
+	while runId == id and os.clock() - t1 < 2.0 do
+		confirm = findConfirm(dialog) or (dialog ~= playerGui and findConfirm(playerGui))
+		if confirm then break end
+		if not retriedClick and os.clock() - t1 > 0.6 and entry.Parent and guiVisible(entry) then
+			retriedClick = true
+			clickAt(guiCenter(entry))
+		end
+		task.wait(0.12)
+	end
+	if runId ~= id then return false end
+
+	if confirm then
+		pressGui(confirm)
+		task.wait(0.25)
+		if confirm.Parent and guiVisible(confirm) then
+			clickAt(guiCenter(confirm))
+			task.wait(0.2)
+		end
+		cachedTracker = nil
+		setStatus("đã nhận NV " .. name)
+		return true
+	end
+
+	task.wait(0.25)
+	cachedTracker = nil
+	if QUEST.debug then dumpGui(dialog, "đã bấm NV '" .. name .. "' nhưng không thấy nút xác nhận") end
+	setStatus("đã bấm NV " .. name)
+	return true
+end
+
+local function acceptQuest(id)
+	local cam = workspace.CurrentCamera
+	local oldType = cam and cam.CameraType
+	local ok, res = pcall(doAccept, id)
+	if cam and oldType and oldType ~= Enum.CameraType.Scriptable and cam.CameraType == Enum.CameraType.Scriptable then
+		cam.CameraType = oldType
+	end
+	if not ok then
+		warn("[FarmGui] lỗi nhận NV: " .. tostring(res))
+		setStatus("lỗi nhận NV (xem Output)")
+		return false
+	end
+	return res
+end
+
+local function startQuestLoop(id)
+	task.spawn(function()
+		local lastAccept = 0
+		local trackerSeen = false
+
+		while runId == id and gui.Parent do
+			if questNpc and not questBusy then
+				local need = false
+				if questNeed then
+					need = true
+				else
+					local active = questActive()
+					if active == true then
+						trackerSeen = true
+					elseif active == false and trackerSeen then
+						need = true
+					elseif not trackerSeen and os.clock() - lastAccept >= QUEST.interval then
+						need = true
+					end
+				end
+
+				if need then
+					questNeed = false
+					questBusy = true
+					acceptQuest(id)
+					if runId == id then questBusy = false end
+					lastAccept = os.clock()
+					trackerSeen = false
+				end
+			elseif not questNpc then
+				trackerSeen = false
+			end
+			task.wait(2)
+		end
+	end)
+end
+
+------------------------------------------------------------------
+-- Tự cầm đúng ô chiêu người chơi nhập + dùng chiêu Z X C V + bấm nút Sử dụng
+------------------------------------------------------------------
+local SLOT_KEYS = {
+	[1] = Enum.KeyCode.One,
+	[2] = Enum.KeyCode.Two,
+	[3] = Enum.KeyCode.Three,
+	[4] = Enum.KeyCode.Four,
+	[5] = Enum.KeyCode.Five,
+	[6] = Enum.KeyCode.Six,
+	[7] = Enum.KeyCode.Seven,
+	[8] = Enum.KeyCode.Eight,
+	[9] = Enum.KeyCode.Nine,
+	[0] = Enum.KeyCode.Zero,
+}
+
+local vimCache = nil
+local function getVIM()
+	if vimCache == nil then
+		local ok, v = pcall(function() return game:GetService("VirtualInputManager") end)
+		vimCache = ok and v or false
+	end
+	return vimCache or nil
+end
+
+local function pressKey(code, hold)
+	local vim = getVIM()
+	if not vim then return false end
+	return pcall(function()
+		vim:SendKeyEvent(true, code, false, game)
+		task.wait(hold)
+		vim:SendKeyEvent(false, code, false, game)
+	end)
+end
+
+local function moveMouse(pos)
+	local vim = getVIM()
+	if not vim or not pos then return end
+	pcall(function() vim:SendMouseMoveEvent(pos.X, pos.Y, game) end)
+end
+
+local function holdingTool()
+	local char = player.Character
+	return char and char:FindFirstChildOfClass("Tool")
+end
+
+local equippedSlot = nil
+
+local function equipSlotTool(slot)
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return false end
+
+	if holdingTool() then
+		pcall(function() hum:UnequipTools() end)
+		task.wait(0.05)
+	end
+
+	local code = SLOT_KEYS[slot]
+	if code and not UserInputService:GetFocusedTextBox() and pressKey(code, 0.05) then
+		task.wait(0.12)
+		if holdingTool() then
+			equippedSlot = slot
+			return true
+		end
+	end
+
+	local bp = player:FindFirstChildOfClass("Backpack")
+	if bp then
+		local tools = {}
+		for _, t in ipairs(bp:GetChildren()) do
+			if t:IsA("Tool") then table.insert(tools, t) end
+		end
+		local idx = (slot == 0) and 10 or slot
+		local targetTool = tools[idx] or tools[1]
+		if targetTool then
+			pcall(function() hum:EquipTool(targetTool) end)
+			task.wait(0.1)
+			if holdingTool() then
+				equippedSlot = slot
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function startSkillLoop(id, combat)
+	equippedSlot = nil
+	task.spawn(function()
+		local lastUsed = {}
+		local lastEquip = 0
+		while runId == id and gui.Parent do
+			if questBusy or not combat.target then
+				task.wait(0.2)
+			else
+				if SKILL.autoEquip and (not holdingTool() or equippedSlot ~= SKILL.slot) and os.clock() - lastEquip > 0.7 then
+					lastEquip = os.clock()
+					equipSlotTool(SKILL.slot)
+				end
+
+				if SKILL.useSkills and holdingTool() and not UserInputService:GetFocusedTextBox() then
+					for _, key in ipairs(SKILL.keys) do
+						if runId ~= id or questBusy or not combat.target then break end
+						local code = Enum.KeyCode[key]
+						local now = os.clock()
+						if code and now - (lastUsed[key] or 0) >= SKILL.cooldown then
+							local ready = true
+							if SKILL.isReady then
+								local ok, res = pcall(SKILL.isReady, key)
+								ready = ok and res == true
+							end
+							if ready then
+								lastUsed[key] = now
+								if SKILL.aimMouse then moveMouse(combat.aim) end
+								pressKey(code, SKILL.holdTime)
+								local useBtn = findUseSkillButton()
+								if useBtn then
+									task.wait(0.04)
+									if SKILL.aimMouse then moveMouse(combat.aim) end
+									pressGui(useBtn)
+								end
+								task.wait(SKILL.gap)
+							end
+						end
+					end
+				end
+				task.wait(0.1)
+			end
+		end
+	end)
+end
+
+skillBtn.Activated:Connect(function()
+	SKILL.useSkills = not SKILL.useSkills
+	skillBtn.Text = SKILL.useSkills and "skill: bật" or "skill: tắt"
+	skillBtn.BackgroundColor3 = SKILL.useSkills and GREEN or WHITE
+end)
+
+slotBox.FocusLost:Connect(function()
+	local raw = string.match(slotBox.Text, "^%s*(%d+)%s*$")
+	local n = raw and tonumber(raw)
+	if n and n >= 0 and n <= 9 then
+		SKILL.slot = n
+		equippedSlot = nil
+		slotBox.Text = tostring(n)
+		slotBox.BackgroundColor3 = GREEN
+	else
+		slotBox.Text = tostring(SKILL.slot)
+		slotBox.BackgroundColor3 = Color3.fromRGB(255, 150, 150)
+	end
+	task.delay(0.8, function()
+		if slotBox.Parent then slotBox.BackgroundColor3 = WHITE end
+	end)
+end)
+
+------------------------------------------------------------------
+-- Farm quái (nâng cấp né sát thương)
+------------------------------------------------------------------
+local function startMonkey(id)
+	startNoclip()
+	questNeed = questNpc ~= nil and questActive() ~= true
+	onStop(function() questBusy = false end)
+
+	local monkeySet = track("Model", MONKEY)
+	local cam = workspace.CurrentCamera
+	local oldCamType = cam and cam.CameraType or Enum.CameraType.Custom
+	local target, since
+	local skip = {}
+	local lastScan = 0
+	local clickPos = nil
+	local lastSafePos = nil
+	local combat = { target = nil, aim = nil }
+
+	local frozen = {}
+	local function freezeAll()
+		if not MONKEY.freezeMob then return end
+		for m in pairs(monkeySet) do
+			local hum = m:FindFirstChildOfClass("Humanoid")
+			if hum then
+				if frozen[hum] == nil then
+					frozen[hum] = { ws = hum.WalkSpeed, jp = hum.JumpPower, jh = hum.JumpHeight }
+				end
+				if hum.WalkSpeed ~= 0 then hum.WalkSpeed = 0 end
+				if hum.JumpPower ~= 0 then hum.JumpPower = 0 end
+				if hum.JumpHeight ~= 0 then hum.JumpHeight = 0 end
+			end
+		end
+	end
+	onStop(function()
+		for hum, data in pairs(frozen) do
+			if hum.Parent then
+				hum.WalkSpeed = data.ws
+				hum.JumpPower = data.jp
+				hum.JumpHeight = data.jh
+			end
+		end
+		table.clear(frozen)
+	end)
+	task.spawn(function()
+		while runId == id and gui.Parent do
+			freezeAll()
+			task.wait(0.3)
+		end
+	end)
+
+	local function pickTarget(root)
+		local best, bestDist
+		for m in pairs(monkeySet) do
+			if not skip[m] and m ~= player.Character and not Players:GetPlayerFromCharacter(m) and isAlive(m) then
+				local p = targetPart(m)
+				if p then
+					local d = (p.Position - root.Position).Magnitude
+					if not bestDist or d < bestDist then
+						best, bestDist = m, d
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	local conn = RunService.Heartbeat:Connect(function()
+		if runId ~= id then return end
+		if questBusy then return end
+		cam = workspace.CurrentCamera
+		local root = getRoot()
+		if not root then return end
+
+		if target and not isAlive(target) then
+			target = nil
+			lastScan = 0
+		end
+		if target and not target:FindFirstChildOfClass("Humanoid") and os.clock() - since > 8 then
+			skip[target] = true
+			target = nil
+		end
+		if not target and os.clock() - lastScan >= 0.2 then
+			lastScan = os.clock()
+			target = pickTarget(root)
+			since = os.clock()
+		end
+		combat.target = target
+		if not target then
+			clickPos = nil
+			combat.aim = nil
+			if lastSafePos then
+				root.CFrame = CFrame.new(lastSafePos)
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+			end
+			return
+		end
+
+		local p = targetPart(target)
+		if not p then
+			target = nil
+			combat.target = nil
+			return
+		end
+
+		local mpos = p.Position
+		local away = Vector3.new(root.Position.X - mpos.X, 0, root.Position.Z - mpos.Z)
+		if away.Magnitude < 0.1 then away = Vector3.new(0, 0, 1) end
+		local dist = math.max(MONKEY.distance, 1)
+		local pos = mpos + away.Unit * dist
+		if MONKEY.safeHover then
+			local safeY = mpos.Y + MONKEY.height
+			for m in pairs(monkeySet) do
+				if m ~= target and isAlive(m) then
+					local mp = targetPart(m)
+					if mp then
+						local horiz = Vector2.new(mp.Position.X - pos.X, mp.Position.Z - pos.Z).Magnitude
+						if horiz < 10 then
+							safeY = math.max(safeY, mp.Position.Y + MONKEY.height)
+						end
+					end
+				end
+			end
+			pos = Vector3.new(pos.X, safeY, pos.Z)
+		end
+		lastSafePos = pos
+
+		root.CFrame = CFrame.lookAt(pos, Vector3.new(mpos.X, pos.Y, mpos.Z))
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+
+		if MONKEY.aimCamera and cam then
+			cam.CameraType = Enum.CameraType.Scriptable
+			cam.CFrame = CFrame.lookAt(pos + away.Unit * 8 + Vector3.new(0, 4, 0), mpos)
+			local sp = cam:WorldToScreenPoint(mpos)
+			clickPos = Vector2.new(sp.X, sp.Y)
+			combat.aim = clickPos
+		end
+	end)
+
+	onStop(function()
+		conn:Disconnect()
+		combat.target = nil
+		if MONKEY.aimCamera and workspace.CurrentCamera then
+			workspace.CurrentCamera.CameraType = (oldCamType == Enum.CameraType.Scriptable) and Enum.CameraType.Custom or oldCamType
+		end
+	end)
+
+	task.spawn(function()
+		while runId == id and gui.Parent do
+			if target and not questBusy then click(clickPos) end
+			task.wait(MONKEY.clickDelay)
+		end
+	end)
+
+	startSkillLoop(id, combat)
+	startQuestLoop(id)
+end
+
+-- HẾT PHẦN 3/4 -> dán tiếp PHẦN 4/4 ngay bên dưới
+-- PHẦN 4/4: dán ngay dưới PHẦN 3 (phần cuối)
+-- Farm chest + nút bấm + chọn NPC + khởi động
+
+------------------------------------------------------------------
+-- Farm chest
+------------------------------------------------------------------
+local function chestState(chest)
+	local s = {
+		Transparency = math.floor(chest.Transparency * 10 + 0.5) / 10,
+		CanTouch = chest.CanTouch,
+		CanCollide = chest.CanCollide,
+		Parent = chest.Parent and chest.Parent:GetFullName() or "nil",
+	}
+	local prompt = chest:FindFirstChildWhichIsA("ProximityPrompt", true)
+	s.Prompt = prompt and (prompt.Enabled and "on" or "off") or "none"
+	s.Click = chest:FindFirstChildWhichIsA("ClickDetector", true) and "yes" or "none"
+	for k, v in pairs(chest:GetAttributes()) do
+		if type(v) == "boolean" then s["attr:" .. k] = v end
+	end
+	return s
+end
+
+local function diffState(before, now)
+	local d = nil
+	for f, v in pairs(now) do
+		if before[f] ~= v then
+			d = d or {}
+			d[f] = v
+		end
+	end
+	for f in pairs(before) do
+		if now[f] == nil then
+			d = d or {}
+			d[f] = "<none>"
+		end
+	end
+	return d
+end
+
+local collected = setmetatable({}, { __mode = "k" })
+local learned, votes = {}, {}
+
+local function learn(fields)
+	for f, v in pairs(fields) do
+		local key = f .. "|" .. tostring(v)
+		votes[key] = (votes[key] or 0) + 1
+		if votes[key] >= 2 then learned[f] = v end
+	end
+end
+
+local function chestAvailable(chest)
+	if not chest or not chest.Parent or not chest:IsDescendantOf(workspace) then return false end
+
+	if CHEST.isAvailable then
+		local ok, res = pcall(CHEST.isAvailable, chest)
+		return ok and res == true
+	end
+
+	if CHEST.requireVisible and chest.Transparency >= CHEST.hiddenTransparency then
+		return false
+	end
+	if CHEST.checkPrompt then
+		local prompt = chest:FindFirstChildWhichIsA("ProximityPrompt", true)
+		if prompt and not prompt.Enabled then return false end
+	end
+	if next(learned) then
+		local s = chestState(chest)
+		for f, v in pairs(learned) do
+			if (s[f] or "<none>") == v then return false end
+		end
+	end
+	return true
+end
+
+local function stillCollected(chest)
+	local c = collected[chest]
+	if not c then return false end
+
+	if c.fields then
+		local s = chestState(chest)
+		for f, v in pairs(c.fields) do
+			if (s[f] or "<none>") ~= v then
+				collected[chest] = nil
+				return false
+			end
+		end
+		return true
+	end
+
+	if os.clock() >= c.blindUntil then
+		collected[chest] = nil
+		return false
+	end
+	return true
+end
+
+local function hopServer()
+	chestInfo.Text = "Hết chest, đổi server..."
+	local ok = pcall(function()
+		TeleportService:Teleport(game.PlaceId, player, { farmGui = "chest" })
+	end)
+	if not ok then
+		chestInfo.Text = "Không đổi server được"
+	end
+end
+
+local function startChest(id)
+	startNoclip(true)
+
+	local chestSet = track("BasePart", CHEST, function(v)
+		collected[v] = nil
+	end)
+
+	chestInfo.Visible = true
+	chestInfo.Text = "Chest còn lại: ..."
+	onStop(function() chestInfo.Visible = false end)
+
+	local function collect(chest)
+		local before = chestState(chest)
+		local prompt = chest:FindFirstChildWhichIsA("ProximityPrompt", true)
+		local holding = false
+		local t0 = os.clock()
+
+		while runId == id and os.clock() - t0 < CHEST.timeout do
+			local root = getRoot()
+			if not root then return end
+			if not chest.Parent or not chest:IsDescendantOf(workspace) then return end
+
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.CFrame = chest.CFrame + Vector3.new(0, CHEST.offset, 0)
+
+			if prompt and prompt.Enabled and not holding then
+				holding = true
+				task.spawn(function()
+					pcall(function()
+						prompt:InputHoldBegin()
+						task.wait(math.max(prompt.HoldDuration, 0) + 0.05)
+						prompt:InputHoldEnd()
+					end)
+				end)
+			end
+			task.wait(0.05)
+
+			if chest.Parent and diffState(before, chestState(chest)) then
+				task.wait(CHEST.settle)
+				if runId ~= id then return end
+				local fields = chest.Parent and diffState(before, chestState(chest))
+				if fields then
+					collected[chest] = { fields = fields }
+					learn(fields)
+					return
+				end
+			end
+		end
+
+		if runId == id and chest.Parent then
+			collected[chest] = { blindUntil = os.clock() + CHEST.blindRetry }
+		end
+	end
+
+	task.spawn(function()
+		local zeroSince = nil
+		while runId == id and gui.Parent do
+			local root, char = getRoot()
+
+			local best, bestDist, count, blind = nil, nil, 0, 0
+			for chest in pairs(chestSet) do
+				if stillCollected(chest) then
+					if collected[chest].blindUntil then blind += 1 end
+				elseif chestAvailable(chest) and not (char and chest:IsDescendantOf(char)) then
+					count += 1
+					if root then
+						local d = (chest.Position - root.Position).Magnitude
+						if not bestDist or d < bestDist then
+							best, bestDist = chest, d
+						end
+					end
+				end
+			end
+			chestInfo.Text = "Chest còn lại: " .. count .. (blind > 0 and " (ước tính)" or "")
+
+			if best then
+				zeroSince = nil
+				collect(best)
+			elseif count == 0 and root then
+				zeroSince = zeroSince or os.clock()
+				if os.clock() - zeroSince >= CHEST.hopGrace then
+					zeroSince = nil
+					hopServer()
+					task.wait(8)
+				else
+					task.wait(0.25)
+				end
+			else
+				task.wait(0.25)
+			end
+		end
+	end)
+end
+
+------------------------------------------------------------------
+-- Nút bấm & điều khiển GUI
+------------------------------------------------------------------
+local function setMode(name)
+	if mode == name then name = nil end
+	stopMode()
+	mode = name
+	runId += 1
+	local id = runId
+
+	monkeyBtn.BackgroundColor3 = (mode == "monkey") and GREEN or WHITE
+	chestBtn.BackgroundColor3 = (mode == "chest") and GREEN or WHITE
+
+	if mode == "monkey" then
+		startMonkey(id)
+	elseif mode == "chest" then
+		startChest(id)
+	end
+end
+
+local tapCount = 0
+local lastTap = 0
+
+makeDraggable(circle, circle, function()
+	if questPicking then
+		questStatus = ""
+		stopPicking(true)
+		return
+	end
+
+	local now = os.clock()
+	if now - lastTap > 1.2 then
+		tapCount = 0
+	end
+	lastTap = now
+	tapCount += 1
+
+	if tapCount >= TAPS_TO_CLOSE then
+		stopMode()
+		for _, c in ipairs(conns) do
+			pcall(function() c:Disconnect() end)
+		end
+		table.clear(conns)
+		gui:Destroy()
+		return
+	end
+
+	panel.Visible = not panel.Visible
+end)
+
+makeDraggable(panel, inner)
+
+monkeyBtn.Activated:Connect(function() setMode("monkey") end)
+chestBtn.Activated:Connect(function() setMode("chest") end)
+closeBtn.Activated:Connect(function() panel.Visible = false end)
+
+questBtn.Activated:Connect(function()
+	if questNpc then
+		questNpc = nil
+		questNpcName = nil
+		questNpcPos = nil
+		questNeed = false
+		questStatus = ""
+		cachedTracker = nil
+		refreshQuestUI()
+	elseif questPicking then
+		questStatus = ""
+		stopPicking(false)
+	else
+		questStatus = ""
+		questPicking = true
+		panel.Visible = false
+		refreshQuestUI()
+	end
+end)
+
+local function pickAt(position)
+	local cam = workspace.CurrentCamera
+	if cam then
+		local ray = cam:ScreenPointToRay(position.X, position.Y)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { player.Character }
+		local res = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+		if res and res.Instance then return res.Instance end
+	end
+	return mouse.Target
+end
+
+table.insert(conns, UserInputService.InputBegan:Connect(function(input, processed)
+	if not questPicking or processed then return end
+	local t = input.UserInputType
+	if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+
+	local hit = pickAt(input.Position)
+	if not hit then
+		setStatus("không bấm trúng gì, thử lại")
+		return
+	end
+	if hit:IsA("Terrain") then
+		setStatus("bấm trúng đất, hãy bấm vào NPC")
+		return
+	end
+
+	local npc = resolveNpc(hit)
+	if npc:IsA("Model") and Players:GetPlayerFromCharacter(npc) then
+		setStatus("đó là người chơi, chọn NPC")
+		return
+	end
+	if npc:IsA("BasePart") and npc.Size.Magnitude > 40 then
+		setStatus("bấm trúng nền/vật quá lớn, chọn NPC")
+		return
+	end
+	local part = npcPart(npc)
+	if not part then
+		setStatus("không xác định được NPC, thử lại")
+		return
+	end
+
+	questNpc = npc
+	questNpcName = npc.Name
+	questNpcPos = part.Position
+	questNeed = true
+	questPicking = false
+	cachedTracker = nil
+	panel.Visible = true
+
+	if mode == nil then
+		setStatus("")
+		if not questBusy then
+			task.spawn(function()
+				questBusy = true
+				acceptQuest(runId)
+				questBusy = false
+				questNeed = false
+			end)
+		end
+	elseif mode == "monkey" then
+		setStatus("sắp nhận NV...")
+	else
+		setStatus("sẽ nhận NV khi bật farm " .. MONKEY.label)
+	end
+end))
+
+local currentTarget = ""
+
+local function monsterExists(name)
+	for _, v in ipairs(workspace:GetDescendants()) do
+		if v:IsA("Model") and v.Name == name then
+			return true
+		end
+	end
+	return false
+end
+
+local function flashBox(color)
+	targetBox.BackgroundColor3 = color
+	task.delay(0.8, function()
+		if targetBox.Parent then targetBox.BackgroundColor3 = WHITE end
+	end)
+end
+
+targetBox.FocusLost:Connect(function()
+	local name = string.match(targetBox.Text, "^%s*(.-)%s*$")
+	if name == currentTarget then
+		targetBox.Text = currentTarget
+		return
+	end
+
+	if name == "" then
+		MONKEY.keywords = table.clone(DEFAULT_TARGET.keywords)
+		MONKEY.exact = DEFAULT_TARGET.exact
+		MONKEY.label = DEFAULT_TARGET.label
+	elseif monsterExists(name) then
+		MONKEY.keywords = { name }
+		MONKEY.exact = true
+		MONKEY.label = name
+	else
+		targetBox.Text = currentTarget
+		flashBox(Color3.fromRGB(255, 150, 150))
+		return
+	end
+
+	currentTarget = name
+	targetBox.Text = name
+	monkeyBtn.Text = "farm " .. MONKEY.label
+	cachedTracker = nil
+	flashBox(GREEN)
+
+	if mode == "monkey" then
+		stopMode()
+		runId += 1
+		startMonkey(runId)
+	end
+end)
+
+gui.Destroying:Connect(function()
+	runId += 1
+	mode = nil
+	questBusy = false
+	questPicking = false
+	stopMode()
+	for _, c in ipairs(conns) do
+		pcall(function() c:Disconnect() end)
+	end
+end)
+
+refreshQuestUI()
+
+task.spawn(function()
+	local ok, data = pcall(function()
+		return TeleportService:GetLocalPlayerTeleportData()
+	end)
+	if ok and type(data) == "table" and data.farmGui == "chest" then
+		task.wait(1)
+		if gui.Parent and mode == nil then
+			panel.Visible = true
+			setMode("chest")
+		end
+	end
+end)
+
+-- HẾT SCRIPT
